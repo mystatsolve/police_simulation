@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>경찰 순환식 체력검정 에이전트 시뮬레이터 (PST Simulator)</title>
+<script>
+  // 진단: 모든 에러를 화면에 노출
+  (function () {
+    function showError(msg) {
+      var root = document.getElementById("root");
+      if (!root) return;
+      root.innerHTML =
+        '<div style="margin:24px;padding:20px;background:#fef2f2;border:1px solid #fecaca;' +
+        'border-radius:12px;color:#991b1b;font-family:monospace;white-space:pre-wrap;font-size:13px;line-height:1.6">' +
+        '<b style="font-size:14px">⚠ 앱 로드 실패</b>\n\n' + msg + '</div>';
+    }
+    window.addEventListener("error", function (e) {
+      showError((e.message || "Unknown error") +
+        "\n\nfile: " + (e.filename || "?") + ":" + (e.lineno || "?") + ":" + (e.colno || "?") +
+        (e.error && e.error.stack ? "\n\n" + e.error.stack : ""));
+    });
+    // 5초 후에도 React가 마운트 안 되면 어떤 CDN이 빠졌는지 보고
+    setTimeout(function () {
+      if (!window.__APP_MOUNTED__) {
+        var missing = [];
+        if (!window.React)    missing.push("React");
+        if (!window.ReactDOM) missing.push("ReactDOM");
+        if (!window.Recharts) missing.push("Recharts");
+        if (!window.Babel)    missing.push("Babel");
+        showError(
+          (missing.length
+            ? "다음 CDN이 로드되지 않았습니다: " + missing.join(", ")
+            : "CDN은 모두 로드되었으나 React가 마운트되지 않았습니다.") +
+          "\n\n원인 후보:\n" +
+          "  1) 회사/학교 네트워크가 CDN을 차단\n" +
+          "  2) 오프라인 상태\n" +
+          "  3) JSX 스크립트 내부 오류 (DevTools F12 → Console 확인)\n\n" +
+          "해결: 인터넷 연결 확인 후 새로고침 (Ctrl+F5)"
+        );
+      }
+    }, 5000);
+  })();
+</script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react@18.3.1/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdn.jsdelivr.net/npm/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/recharts@2.12.7/umd/Recharts.js"></script>
+<script>
+  // Recharts CDN 실패 시 stub 폴백 — 차트는 빈 영역으로 표시되지만 앱은 동작
+  (function () {
+    if (window.Recharts) return;
+    var h = window.React ? window.React.createElement : function(t,p,c){ return null; };
+    function Noop() { return null; }
+    function Shell(p) {
+      return h('div', {
+        style: { width: '100%', height: '100%', minHeight: 180,
+          display: 'flex', alignItems: 'center', justifyContent: 'center',
+          border: '1px dashed #cbd5e1', borderRadius: 8,
+          color: '#64748b', fontSize: 12, textAlign: 'center', padding: 12 }
+      }, p && p.children ? p.children : 'Chart unavailable (CDN blocked)');
+    }
+    window.Recharts = {
+      ResponsiveContainer: function(p) { return h('div', { style: { width: '100%', height: (p && p.height) || '100%' } }, p && p.children ? p.children : null); },
+      BarChart: Shell, LineChart: Shell, PieChart: Shell, ComposedChart: Shell,
+      Bar: Noop, Line: Noop, Pie: Noop, Cell: Noop,
+      XAxis: Noop, YAxis: Noop, CartesianGrid: Noop, Tooltip: Noop, Legend: Noop,
+      Area: Noop, Scatter: Noop, ReferenceLine: Noop
+    };
+    console.warn('[Recharts fallback] Recharts CDN failed; stub activated.');
+  })();
+</script>
+<script src="https://cdn.jsdelivr.net/npm/@babel/standalone@7.26.0/babel.min.js"></script>
+<style>
+  body { font-family: 'Pretendard', 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif; }
+  .scroll-thin::-webkit-scrollbar { width: 8px; height: 8px; }
+  .scroll-thin::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  .scroll-thin::-webkit-scrollbar-track { background: #f1f5f9; }
+
+  /* Race track styles */
+  .lane { position: relative; height: 34px; }
+  .lane-bg {
+    position: absolute; inset: 0;
+    background:
+      linear-gradient(to right, transparent calc(var(--p,0) * 100%), rgba(255,255,255,0.55) calc(var(--p,0) * 100%));
+    border-radius: 8px;
+  }
+  .agent-dot {
+    position: absolute; top: 50%;
+    transform: translate(-50%, -50%);
+    transition: left 80ms linear;
+    z-index: 5;
+  }
+  .pulse-finish { animation: pulse 1.2s ease-in-out infinite; }
+  @keyframes pulse {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(16,185,129,0.6); }
+    50%      { box-shadow: 0 0 0 8px rgba(16,185,129,0); }
+  }
+  .stage-band { transition: opacity 0.2s; }
+</style>
+</head>
+<body class="bg-slate-50 text-slate-800">
+<div id="root">
+  <div style="padding:48px;text-align:center;color:#64748b;font-family:sans-serif">
+    <p style="font-size:18px;margin-bottom:8px">로딩 중…</p>
+    <p style="font-size:13px">CDN(React / Recharts / Tailwind / Babel) 의존성을 불러오는 중입니다.<br/>
+       잠시 후에도 이 메시지가 보이면 인터넷 연결을 확인하세요.</p>
+  </div>
+</div>
+
+<script type="text/babel" data-presets="react,env">
+const { useState, useMemo, useCallback, useEffect, useRef } = React;
+const {
+  BarChart, Bar, LineChart, Line, PieChart, Pie, Cell,
+  XAxis, YAxis, CartesianGrid, Tooltip, Legend, ResponsiveContainer
+} = Recharts;
+
+/* ===================== Seedable PRNG (Mulberry32) ===================== */
+function mulberry32(seed) {
+  let s = seed >>> 0;
+  return function () {
+    s = (s + 0x6D2B79F5) >>> 0;
+    let t = s;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+let RNG = Math.random;
+const setSeed = (seed) => { RNG = (seed == null) ? Math.random : mulberry32(seed); };
+const rand = () => RNG();
+
+/* ===================== 유틸 ===================== */
+const gauss = (mean, std) => {
+  const u1 = rand() || 1e-9;
+  const u2 = rand();
+  const z = Math.sqrt(-2 * Math.log(u1)) * Math.cos(2 * Math.PI * u2);
+  return mean + z * std;
+};
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const mean = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+const round1 = (v) => Math.round(v * 10) / 10;
+
+const SURNAMES = ["김", "이", "박", "최", "정", "강", "조", "윤", "장", "임"];
+const NAMES = ["민준", "서연", "지우", "예준", "서현", "도윤", "수빈", "지호", "하은", "지원",
+               "윤서", "주원", "채원", "건우", "유진", "현우", "다은", "서준", "수아", "민서"];
+const makeName = (i) =>
+  SURNAMES[i % SURNAMES.length] + NAMES[Math.floor(i / SURNAMES.length) % NAMES.length];
+
+/* ===================== 도메인 상수 ===================== */
+const STAGES = [
+  { key: "obstacle", name: "장애물코스",   short: "장애물", icon: "🏃", base: 95, color: "#3b82f6", stat: "cardio",   fAlpha: 38, fBeta: 12 },
+  { key: "hurdle",   name: "장대허들",     short: "장대",   icon: "🤸", base: 18, color: "#10b981", stat: "agility",  fAlpha: 10, fBeta: 5  },
+  { key: "pushpull", name: "당기기·밀기",  short: "당밀",   icon: "🪢", base: 22, color: "#f59e0b", stat: "strength", fAlpha: 12, fBeta: 6  },
+  { key: "rescue",   name: "구조하기",     short: "구조",   icon: "🚒", base: 13, color: "#ef4444", stat: "strength", fAlpha: 14, fBeta: 6  },
+  { key: "trigger",  name: "방아쇠당기기", short: "방아쇠", icon: "🎯", base: 18, color: "#8b5cf6", stat: "grip",     fAlpha: 8,  fBeta: 4  },
+];
+const TOTAL_BASE = STAGES.reduce((s, x) => s + x.base, 0);
+const STAGE_X = STAGES.reduce((acc, s) => {
+  const last = acc[acc.length - 1];
+  const start = last ? last.end : 0;
+  const end = start + s.base / TOTAL_BASE;
+  acc.push({ key: s.key, start, end, width: end - start });
+  return acc;
+}, []);
+
+const VEST_PENALTY = 0.88;
+const PASS_TIME = 280;
+const FAIL_TIME = 310;
+
+const assignGrade = (totalSec) => {
+  if (totalSec <= PASS_TIME) return "우수";
+  if (totalSec <= FAIL_TIME) return "보통";
+  return "미흡";
+};
+const GRADE_ORDER = { "우수": 0, "보통": 1, "미흡": 2 };
+const gradeColor = (g) =>
+  g === "우수" ? "bg-emerald-100 text-emerald-700 border-emerald-300" :
+  g === "보통" ? "bg-amber-100  text-amber-700  border-amber-300" :
+                 "bg-rose-100   text-rose-700   border-rose-300";
+
+const RACE_PALETTE = ["#3b82f6", "#10b981", "#f59e0b", "#ef4444", "#8b5cf6",
+                      "#ec4899", "#14b8a6", "#6366f1", "#f97316", "#0ea5e9"];
+
+/* ===================== 시뮬레이션 코어 ===================== */
+const createAgent = (i, cfg) => ({
+  id: i,
+  name: makeName(i),
+  gender: rand() < 0.5 ? "M" : "F",
+  stats: {
+    cardio:   clamp(gauss(cfg.cardioMean,   12), 10, 100),
+    strength: clamp(gauss(cfg.strengthMean, 12), 10, 100),
+    agility:  clamp(gauss(cfg.agilityMean,  12), 10, 100),
+    grip:     clamp(gauss(cfg.gripMean,     12), 10, 100),
+  },
+});
+
+const runStage = (agentState, stage) => {
+  const s = agentState.stats[stage.stat];
+  const perf = (s / 100) * (1 - agentState.fatigue / 200) * VEST_PENALTY;
+  const safePerf = Math.max(perf, 0.15);
+  const noise = 1 + gauss(0, 0.06);
+  const t = (stage.base / safePerf) * Math.max(noise, 0.7);
+
+  const df = (1 - s / 100) * stage.fAlpha + stage.fBeta;
+
+  let foul = false;
+  if (stage.key === "hurdle") {
+    foul = rand() < Math.max(0, (60 - agentState.stats.agility) / 200);
+  } else if (stage.key === "trigger") {
+    const p = Math.max(0, (50 - agentState.stats.grip) / 200) + agentState.fatigue / 300;
+    foul = rand() < p;
+  }
+  const penalty = foul ? 5 + rand() * 10 : 0;
+  return { time: t + penalty, df, foul, penalty };
+};
+
+const simulate = (cfg) => {
+  if (cfg.seedEnabled) setSeed(cfg.seed);
+  else setSeed(null);
+
+  const out = [];
+  for (let i = 0; i < cfg.nAgents; i++) {
+    const base = createAgent(i, cfg);
+    const reps = [];
+    for (let r = 0; r < cfg.reps; r++) {
+      const state = { stats: base.stats, fatigue: 0 };
+      let totalTime = 0;
+      let fouls = 0;
+      const stageLog = [];
+      STAGES.forEach((stage) => {
+        const { time, df, foul, penalty } = runStage(state, stage);
+        state.fatigue = clamp(state.fatigue + df, 0, 100);
+        totalTime += time;
+        if (foul) fouls += 1;
+        stageLog.push({ key: stage.key, name: stage.name, short: stage.short,
+                        time, fatigue: state.fatigue, foul, penalty });
+      });
+      reps.push({ totalTime, fatigue: state.fatigue, fouls, stageLog,
+                  grade: assignGrade(totalTime) });
+    }
+    const avgTotal = mean(reps.map(x => x.totalTime));
+    const repAvg = {
+      ...base,
+      totalTime: avgTotal,
+      fatigueFinal: mean(reps.map(x => x.fatigue)),
+      fouls: mean(reps.map(x => x.fouls)),
+      stageLog: STAGES.map((stage, idx) => ({
+        key: stage.key, name: stage.name, short: stage.short,
+        time:    mean(reps.map(x => x.stageLog[idx].time)),
+        fatigue: mean(reps.map(x => x.stageLog[idx].fatigue)),
+        foul:    mean(reps.map(x => x.stageLog[idx].foul ? 1 : 0)),
+      })),
+      // 반복별 우수 비율 — 합격률 집계는 반드시 이 값을 사용 (평균시간 등급 ≠ 실제 합격률)
+      passRate: mean(reps.map(x => x.grade === "우수" ? 1 : 0)),
+      // 표시용 대표등급 (평균시간 기반)
+      grade: assignGrade(avgTotal),
+      // 반복별 등급 분포 — 도넛/카운트 집계용
+      gradeDist: {
+        "우수": mean(reps.map(x => x.grade === "우수" ? 1 : 0)),
+        "보통": mean(reps.map(x => x.grade === "보통" ? 1 : 0)),
+        "미흡": mean(reps.map(x => x.grade === "미흡" ? 1 : 0)),
+      },
+    };
+    out.push(repAvg);
+  }
+  return out;
+};
+
+/* ===================== Error Boundary ===================== */
+class ErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null }; }
+  static getDerivedStateFromError(error) { return { error }; }
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="m-6 p-6 bg-rose-50 border border-rose-200 rounded-xl text-rose-700">
+          <h2 className="font-bold mb-2">앱 실행 중 오류가 발생했습니다</h2>
+          <pre className="text-xs whitespace-pre-wrap">{String(this.state.error)}</pre>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+/* ===================== UI 컴포넌트 ===================== */
+function Header() {
+  return (
+    <header className="border-b border-slate-200 bg-white">
+      <div className="mx-auto max-w-7xl px-6 py-5 flex items-center justify-between">
+        <div>
+          <h1 className="text-2xl font-bold text-slate-900">
+            경찰 순환식 체력검정 에이전트 시뮬레이터
+          </h1>
+          <p className="text-sm text-slate-500 mt-1">
+            PST (Police Standard Test) Agent-Based Simulation · 2026년 시행 기준
+          </p>
+        </div>
+        <div className="hidden md:flex gap-2 text-xs">
+          <span className="px-2 py-1 rounded bg-emerald-50 text-emerald-700 border border-emerald-200">우수 ≤ 280s</span>
+          <span className="px-2 py-1 rounded bg-amber-50  text-amber-700  border-amber-200">보통 ≤ 310s</span>
+          <span className="px-2 py-1 rounded bg-rose-50   text-rose-700   border-rose-200">미흡 &gt; 310s</span>
+        </div>
+      </div>
+    </header>
+  );
+}
+
+function Slider({ label, value, min, max, step, onChange, suffix }) {
+  return (
+    <div>
+      <div className="flex justify-between text-sm mb-1">
+        <span className="text-slate-600">{label}</span>
+        <span className="font-mono font-semibold text-slate-800">{value}{suffix || ""}</span>
+      </div>
+      <input
+        type="range"
+        min={min} max={max} step={step || 1}
+        value={value}
+        onChange={(e) => onChange(Number(e.target.value))}
+        className="w-full accent-blue-600"
+      />
+    </div>
+  );
+}
+
+function Card({ title, value, sub, color }) {
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-4">
+      <p className="text-xs text-slate-500">{title}</p>
+      <p className={`text-2xl font-bold mt-1 ${color || "text-slate-900"}`}>{value}</p>
+      {sub && <p className="text-xs text-slate-400 mt-1">{sub}</p>}
+    </div>
+  );
+}
+
+function ConfigPanel({ cfg, setCfg, onRun, running }) {
+  const update = (k) => (v) => setCfg({ ...cfg, [k]: v });
+  return (
+    <section className="bg-white rounded-xl border border-slate-200 p-5 space-y-5">
+      <h2 className="text-lg font-bold text-slate-900 border-b border-slate-100 pb-2">
+        시뮬레이션 설정
+      </h2>
+
+      <div className="space-y-3">
+        <Slider label="에이전트 수" value={cfg.nAgents} min={10} max={200} onChange={update("nAgents")} suffix="명" />
+        <Slider label="반복 횟수" value={cfg.reps} min={1} max={100} onChange={update("reps")} suffix="회" />
+      </div>
+
+      <div className="pt-3 border-t border-slate-100">
+        <h3 className="text-sm font-semibold text-slate-700 mb-3">평균 능력치 (0–100)</h3>
+        <div className="space-y-3">
+          <Slider label="심폐지구력 (cardio)"  value={cfg.cardioMean}   min={10} max={90} onChange={update("cardioMean")} />
+          <Slider label="근력 (strength)"      value={cfg.strengthMean} min={10} max={90} onChange={update("strengthMean")} />
+          <Slider label="민첩·협응 (agility)"  value={cfg.agilityMean}  min={10} max={90} onChange={update("agilityMean")} />
+          <Slider label="악력 (grip)"          value={cfg.gripMean}     min={10} max={90} onChange={update("gripMean")} />
+        </div>
+      </div>
+
+      <div className="pt-3 border-t border-slate-100 space-y-2">
+        <label className="flex items-center gap-2 text-sm text-slate-700">
+          <input
+            type="checkbox"
+            checked={cfg.seedEnabled}
+            onChange={(e) => setCfg({ ...cfg, seedEnabled: e.target.checked })}
+          />
+          시드 고정 (재현 가능)
+        </label>
+        {cfg.seedEnabled && (
+          <div className="flex gap-2">
+            <input
+              type="number"
+              value={cfg.seed}
+              onChange={(e) => setCfg({ ...cfg, seed: Number(e.target.value) })}
+              className="flex-1 border border-slate-200 rounded px-2 py-1 text-sm font-mono"
+            />
+            <button
+              onClick={() => setCfg({ ...cfg, seed: Math.floor(Math.random() * 1e9) })}
+              className="px-3 py-1 text-xs bg-slate-100 hover:bg-slate-200 rounded"
+              title="새 시드 생성"
+            >🎲</button>
+          </div>
+        )}
+      </div>
+
+      <button
+        onClick={onRun}
+        disabled={running}
+        className={`w-full py-3 rounded-lg font-semibold text-white transition
+          ${running ? "bg-slate-400 cursor-wait" : "bg-blue-600 hover:bg-blue-700 active:bg-blue-800"}`}
+      >
+        {running ? "시뮬레이션 실행 중…" : "시뮬레이션 실행"}
+      </button>
+
+      <p className="text-xs text-slate-400 leading-relaxed">
+        ※ 4.2kg 조끼 패널티(0.88)와 피로도 누적 패널티가 적용됩니다.<br/>
+        ※ 합격률은 <b>반복별 우수 판정 비율</b>로 집계합니다.
+      </p>
+    </section>
+  );
+}
+
+function SummaryCards({ agents }) {
+  const total = agents.length;
+  // ✅ Fix: 평균 totalTime의 등급이 아닌 각 에이전트의 반복별 우수 비율(passRate)을 평균
+  const passRate = total ? mean(agents.map(a => a.passRate)) * 100 : 0;
+  const avg = mean(agents.map(a => a.totalTime));
+  const minA = agents.reduce((acc, a) => !acc || a.totalTime < acc.totalTime ? a : acc, null);
+  const maxA = agents.reduce((acc, a) => !acc || a.totalTime > acc.totalTime ? a : acc, null);
+
+  const passColor = passRate >= 60 ? "text-emerald-600"
+                  : passRate >= 30 ? "text-amber-600" : "text-rose-600";
+
+  return (
+    <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+      <Card title="합격률 (반복별 우수 비율 평균)" value={`${round1(passRate)}%`}
+            sub={`${total}명 × 반복 시뮬레이션`} color={passColor} />
+      <Card title="평균 완주시간" value={`${round1(avg)}s`}
+            sub={`기준 ${PASS_TIME}s`}
+            color={avg <= PASS_TIME ? "text-emerald-600" : avg <= FAIL_TIME ? "text-amber-600" : "text-rose-600"} />
+      <Card title="최단시간" value={minA ? `${round1(minA.totalTime)}s` : "—"}
+            sub={minA ? minA.name : ""} color="text-blue-600" />
+      <Card title="최장시간" value={maxA ? `${round1(maxA.totalTime)}s` : "—"}
+            sub={maxA ? maxA.name : ""} color="text-rose-600" />
+    </div>
+  );
+}
+
+function StageBarChart({ agents }) {
+  const data = STAGES.map((stage, idx) => ({
+    name: stage.short,
+    avg: round1(mean(agents.map(a => a.stageLog[idx].time))),
+    color: stage.color,
+  }));
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <h3 className="text-sm font-semibold text-slate-700 mb-3">종목별 평균 소요시간 (초)</h3>
+      <div style={{ width: "100%", height: 240 }}>
+        <ResponsiveContainer>
+          <BarChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="name" tick={{ fontSize: 12 }} />
+            <YAxis tick={{ fontSize: 12 }} />
+            <Tooltip formatter={(v) => `${v}s`} />
+            <Bar dataKey="avg" radius={[6, 6, 0, 0]}>
+              {data.map((d, i) => <Cell key={i} fill={d.color} />)}
+            </Bar>
+          </BarChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function FatigueLineChart({ agents, topN }) {
+  const sorted = [...agents].sort((a, b) => a.totalTime - b.totalTime).slice(0, topN);
+  const avgFatigue = STAGES.map((_, idx) =>
+    mean(agents.map(a => a.stageLog[idx].fatigue))
+  );
+  const data = [{ stage: "시작", avg: 0, ...Object.fromEntries(sorted.map(a => [a.name, 0])) }];
+  STAGES.forEach((stage, idx) => {
+    const row = { stage: stage.short, avg: round1(avgFatigue[idx]) };
+    sorted.forEach(a => { row[a.name] = round1(a.stageLog[idx].fatigue); });
+    data.push(row);
+  });
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <h3 className="text-sm font-semibold text-slate-700 mb-3">
+        피로도 누적 (상위 {sorted.length}명 + 전체 평균)
+      </h3>
+      <div style={{ width: "100%", height: 260 }}>
+        <ResponsiveContainer>
+          <LineChart data={data}>
+            <CartesianGrid strokeDasharray="3 3" stroke="#e2e8f0" />
+            <XAxis dataKey="stage" tick={{ fontSize: 12 }} />
+            <YAxis domain={[0, 100]} tick={{ fontSize: 12 }} />
+            <Tooltip />
+            <Legend wrapperStyle={{ fontSize: 11 }} />
+            <Line type="monotone" dataKey="avg" stroke="#0f172a" strokeWidth={3}
+                  dot={{ r: 4 }} name="전체 평균" />
+            {sorted.map((a, i) => (
+              <Line key={a.id} type="monotone" dataKey={a.name}
+                    stroke={RACE_PALETTE[i % RACE_PALETTE.length]} strokeWidth={1.5}
+                    strokeDasharray="4 2" dot={false} />
+            ))}
+          </LineChart>
+        </ResponsiveContainer>
+      </div>
+    </div>
+  );
+}
+
+function GradeDonut({ agents }) {
+  // ✅ Fix: 반복별 등급 분포의 합계를 사용 → 합격률과 완전히 일관됨
+  const totals = { "우수": 0, "보통": 0, "미흡": 0 };
+  agents.forEach(a => {
+    totals["우수"] += a.gradeDist["우수"];
+    totals["보통"] += a.gradeDist["보통"];
+    totals["미흡"] += a.gradeDist["미흡"];
+  });
+  const sum = totals["우수"] + totals["보통"] + totals["미흡"] || 1;
+  const data = [
+    { name: "우수(합격)", value: round1((totals["우수"] / sum) * 100), color: "#10b981" },
+    { name: "보통",       value: round1((totals["보통"] / sum) * 100), color: "#f59e0b" },
+    { name: "미흡",       value: round1((totals["미흡"] / sum) * 100), color: "#ef4444" },
+  ];
+  const passRate = data[0].value;
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <h3 className="text-sm font-semibold text-slate-700 mb-3">등급 분포 (반복별 비율 %)</h3>
+      <div style={{ width: "100%", height: 260, position: "relative" }}>
+        <ResponsiveContainer>
+          <PieChart>
+            <Pie data={data} dataKey="value" nameKey="name"
+                 innerRadius={60} outerRadius={90} paddingAngle={3}>
+              {data.map((d, i) => <Cell key={i} fill={d.color} />)}
+            </Pie>
+            <Tooltip formatter={(v) => `${v}%`} />
+            <Legend wrapperStyle={{ fontSize: 12 }} />
+          </PieChart>
+        </ResponsiveContainer>
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none"
+             style={{ top: "-30px" }}>
+          <div className="text-center">
+            <p className="text-xs text-slate-500">합격률</p>
+            <p className="text-2xl font-bold text-emerald-600">{passRate}%</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function AgentTable({ agents }) {
+  const [sortKey, setSortKey] = useState("totalTime");
+  const [asc, setAsc] = useState(true);
+  const [filter, setFilter] = useState("ALL");
+
+  const sorted = useMemo(() => {
+    let list = [...agents];
+    if (filter !== "ALL") list = list.filter(a => a.grade === filter);
+    list.sort((a, b) => {
+      let av, bv;
+      if (sortKey === "name")  { av = a.name; bv = b.name; }
+      else if (sortKey === "grade") { av = GRADE_ORDER[a.grade]; bv = GRADE_ORDER[b.grade]; }
+      else { av = a[sortKey] ?? 0; bv = b[sortKey] ?? 0; }
+      if (av < bv) return asc ? -1 : 1;
+      if (av > bv) return asc ? 1 : -1;
+      return 0;
+    });
+    return list;
+  }, [agents, sortKey, asc, filter]);
+
+  const Th = ({ k, children, align }) => (
+    <th
+      onClick={() => { if (sortKey === k) setAsc(!asc); else { setSortKey(k); setAsc(true); } }}
+      className={`px-2 py-2 font-semibold cursor-pointer hover:bg-slate-100 select-none ${align === "right" ? "text-right" : "text-left"}`}
+    >
+      {children}{sortKey === k ? (asc ? " ↑" : " ↓") : ""}
+    </th>
+  );
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <div className="flex items-center justify-between mb-3">
+        <h3 className="text-sm font-semibold text-slate-700">에이전트 상세 결과</h3>
+        <div className="flex gap-1 text-xs">
+          {["ALL", "우수", "보통", "미흡"].map(f => (
+            <button key={f}
+              onClick={() => setFilter(f)}
+              className={`px-2.5 py-1 rounded border ${
+                filter === f
+                  ? "bg-slate-800 text-white border-slate-800"
+                  : "bg-white text-slate-600 border-slate-200 hover:bg-slate-50"
+              }`}>
+              {f === "ALL" ? "전체" : f}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="overflow-auto scroll-thin max-h-[420px] border border-slate-100 rounded">
+        <table className="w-full text-xs">
+          <thead className="bg-slate-50 sticky top-0 z-10 text-slate-600">
+            <tr>
+              <Th k="id">#</Th>
+              <Th k="name">이름</Th>
+              <th className="px-2 py-2 text-left font-semibold">성별</th>
+              <Th k="totalTime">총시간(s)</Th>
+              <Th k="grade">등급</Th>
+              <Th k="passRate">합격률</Th>
+              {STAGES.map(s => (
+                <th key={s.key} className="px-2 py-2 text-right font-semibold">{s.short}</th>
+              ))}
+              <Th k="fatigueFinal">최종피로도</Th>
+              <Th k="fouls">파울</Th>
+            </tr>
+          </thead>
+          <tbody>
+            {sorted.map((a, idx) => (
+              <tr key={a.id} className="border-t border-slate-100 hover:bg-slate-50">
+                <td className="px-2 py-1.5 text-slate-400">{idx + 1}</td>
+                <td className="px-2 py-1.5 font-medium text-slate-800">{a.name}</td>
+                <td className="px-2 py-1.5 text-slate-500">{a.gender}</td>
+                <td className="px-2 py-1.5 font-mono">{round1(a.totalTime)}</td>
+                <td className="px-2 py-1.5">
+                  <span className={`px-1.5 py-0.5 rounded border text-[10px] ${gradeColor(a.grade)}`}>
+                    {a.grade}
+                  </span>
+                </td>
+                <td className="px-2 py-1.5 font-mono text-emerald-700">{round1(a.passRate * 100)}%</td>
+                {a.stageLog.map((s) => (
+                  <td key={s.key} className="px-2 py-1.5 text-right font-mono text-slate-600">
+                    {round1(s.time)}
+                  </td>
+                ))}
+                <td className="px-2 py-1.5 font-mono text-slate-600">{round1(a.fatigueFinal)}</td>
+                <td className="px-2 py-1.5 font-mono text-slate-600">{round1(a.fouls)}</td>
+              </tr>
+            ))}
+            {sorted.length === 0 && (
+              <tr><td colSpan={13} className="px-2 py-8 text-center text-slate-400">
+                해당 등급의 에이전트가 없습니다
+              </td></tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+/* ===================== 🏁 Race Track (애니메이션 시각화) ===================== */
+function RaceTrack({ agents, topN, setTopN }) {
+  const racers = useMemo(
+    () => [...agents].sort((a, b) => a.totalTime - b.totalTime).slice(0, topN),
+    [agents, topN]
+  );
+
+  const schedules = useMemo(() => racers.map((a, i) => {
+    let acc = 0;
+    const segments = a.stageLog.map(s => {
+      const start = acc;
+      acc += s.time;
+      return { start, end: acc, time: s.time, key: s.key };
+    });
+    return { agent: a, segments, total: acc, color: RACE_PALETTE[i % RACE_PALETTE.length] };
+  }), [racers]);
+
+  const maxTime = Math.max(1, ...schedules.map(s => s.total));
+
+  const [time, setTime] = useState(0);
+  const [playing, setPlaying] = useState(false);
+  const [speed, setSpeed] = useState(8);
+  const rafRef = useRef(null);
+  const lastRef = useRef(null);
+
+  useEffect(() => {
+    setTime(0);
+    setPlaying(false);
+    lastRef.current = null;
+  }, [agents, topN]);
+
+  useEffect(() => {
+    if (!playing) return;
+    lastRef.current = null;
+    const tick = (ts) => {
+      if (lastRef.current == null) lastRef.current = ts;
+      const dt = (ts - lastRef.current) / 1000;
+      lastRef.current = ts;
+      setTime(prev => {
+        const next = prev + dt * speed;
+        if (next >= maxTime) {
+          setPlaying(false);
+          return maxTime;
+        }
+        return next;
+      });
+      rafRef.current = requestAnimationFrame(tick);
+    };
+    rafRef.current = requestAnimationFrame(tick);
+    return () => { if (rafRef.current) cancelAnimationFrame(rafRef.current); };
+  }, [playing, speed, maxTime]);
+
+  const positions = schedules.map(({ agent, segments, total, color }) => {
+    let stageIdx, progress, finished, finishTime = null;
+    if (time >= total) {
+      stageIdx = segments.length - 1;
+      progress = 1;
+      finished = true;
+      finishTime = total;
+    } else {
+      stageIdx = segments.findIndex(s => time < s.end);
+      if (stageIdx === -1) stageIdx = 0;
+      const seg = segments[stageIdx];
+      progress = (time - seg.start) / (seg.end - seg.start);
+    }
+    const stageBand = STAGE_X[stageIdx];
+    const x = stageBand.start + progress * stageBand.width;
+    let lapText = null;
+    if (stageIdx === 0 && !finished) {
+      const lap = Math.min(6, Math.floor(progress * 6) + 1);
+      lapText = `${lap}/6`;
+    }
+    return { agent, x, stageIdx, progress, finished, finishTime, color, lapText };
+  });
+
+  const leaderboard = positions
+    .map((p, i) => ({ ...p, _i: i }))
+    .sort((a, b) => {
+      if (a.finished && b.finished) return a.finishTime - b.finishTime;
+      if (a.finished) return -1;
+      if (b.finished) return 1;
+      return b.x - a.x;
+    });
+
+  const finishedCount = positions.filter(p => p.finished).length;
+
+  return (
+    <div className="bg-white rounded-xl border border-slate-200 p-5">
+      <div className="flex items-center justify-between mb-4 flex-wrap gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-800">🏁 순환식 코스 레이스 시뮬레이션</h3>
+          <p className="text-xs text-slate-500 mt-0.5">시뮬레이션 결과를 실시간 애니메이션으로 재현</p>
+        </div>
+
+        <div className="flex items-center gap-2 text-xs">
+          <span className="text-slate-500">표시 인원</span>
+          <input
+            type="range" min={1} max={Math.min(10, agents.length)} value={topN}
+            onChange={(e) => setTopN(Number(e.target.value))}
+            className="w-24 accent-blue-600"
+          />
+          <span className="font-mono w-6 text-slate-700">{topN}</span>
+
+          <span className="ml-3 text-slate-500">속도</span>
+          {[1, 4, 8, 20].map(s => (
+            <button key={s}
+              onClick={() => setSpeed(s)}
+              className={`px-2 py-0.5 rounded border ${
+                speed === s ? "bg-slate-800 text-white border-slate-800"
+                            : "bg-white text-slate-600 border-slate-200"}`}
+            >{s}×</button>
+          ))}
+        </div>
+      </div>
+
+      <div className="flex items-center gap-3 mb-3 flex-wrap">
+        <button
+          onClick={() => {
+            if (time >= maxTime) setTime(0);
+            setPlaying(p => !p);
+          }}
+          className={`px-4 py-2 rounded-lg font-semibold text-white ${
+            playing ? "bg-amber-500 hover:bg-amber-600" : "bg-emerald-600 hover:bg-emerald-700"}`}
+        >
+          {playing ? "⏸ 일시정지" : time >= maxTime ? "↻ 다시 시작" : "▶ 출발!"}
+        </button>
+        <button
+          onClick={() => { setTime(0); setPlaying(false); lastRef.current = null; }}
+          className="px-3 py-2 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-sm"
+        >
+          ⏹ 리셋
+        </button>
+
+        <div className="flex-1 min-w-[160px]">
+          <input
+            type="range" min={0} max={maxTime} step={0.1} value={time}
+            onChange={(e) => { setPlaying(false); setTime(Number(e.target.value)); }}
+            className="w-full accent-blue-600"
+          />
+        </div>
+
+        <div className="font-mono text-sm">
+          <span className="text-slate-500">경과</span>
+          <span className="ml-1 text-slate-900 font-bold">{round1(time)}s</span>
+          <span className="text-slate-400"> / {round1(maxTime)}s</span>
+          <span className="ml-3 text-slate-500">완주 {finishedCount}/{positions.length}</span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-4 gap-4">
+        <div className="lg:col-span-3">
+          <div className="relative h-10 mb-1">
+            {STAGES.map((stage, i) => {
+              const band = STAGE_X[i];
+              return (
+                <div key={stage.key}
+                  className="absolute top-0 bottom-0 flex flex-col items-center justify-center text-[11px]"
+                  style={{
+                    left: `${band.start * 100}%`,
+                    width: `${band.width * 100}%`,
+                    borderLeft: i === 0 ? "none" : "1px dashed #cbd5e1",
+                  }}
+                >
+                  <span className="text-base leading-none">{stage.icon}</span>
+                  <span className="font-semibold text-slate-700">{stage.short}</span>
+                </div>
+              );
+            })}
+            <div className="absolute -right-1 top-0 bottom-0 flex items-center text-xs font-bold text-rose-500">
+              🏁
+            </div>
+          </div>
+
+          <div className="relative bg-slate-100 rounded-lg p-2 space-y-1.5">
+            <div className="absolute inset-2 rounded pointer-events-none overflow-hidden">
+              {STAGES.map((stage, i) => {
+                const band = STAGE_X[i];
+                const currentStages = new Set(positions.filter(p => !p.finished).map(p => p.stageIdx));
+                const active = currentStages.has(i);
+                return (
+                  <div key={stage.key} className="stage-band absolute top-0 bottom-0"
+                    style={{
+                      left: `${band.start * 100}%`,
+                      width: `${band.width * 100}%`,
+                      background: stage.color,
+                      opacity: active ? 0.18 : 0.07,
+                    }}
+                  />
+                );
+              })}
+              <div className="absolute top-0 bottom-0 right-0 w-1 bg-rose-500" />
+            </div>
+
+            {positions.map((p, i) => (
+              <div key={p.agent.id} className="lane">
+                <div className="lane-bg" style={{ "--p": p.x }} />
+                <div
+                  className={`agent-dot ${p.finished ? "pulse-finish" : ""}`}
+                  style={{ left: `${p.x * 100}%` }}
+                >
+                  <div className="flex items-center gap-1">
+                    <div
+                      className="w-5 h-5 rounded-full border-2 border-white shadow-md flex items-center justify-center text-[9px] font-bold text-white"
+                      style={{ background: p.color }}
+                    >{i + 1}</div>
+                    <div className="hidden sm:flex flex-col leading-tight">
+                      <span className="text-[10px] font-semibold text-slate-800 bg-white/85 px-1 rounded">
+                        {p.agent.name}
+                      </span>
+                      {p.lapText && (
+                        <span className="text-[9px] text-slate-500 bg-white/85 px-1 rounded mt-0.5">
+                          🔄 {p.lapText}
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                </div>
+                <div className="absolute left-1 top-1/2 -translate-y-1/2 text-[10px] font-mono text-slate-400 z-0">
+                  {i + 1}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="bg-slate-50 rounded-lg border border-slate-200 p-3">
+          <h4 className="text-xs font-bold text-slate-700 mb-2">🏆 라이브 순위</h4>
+          <div className="space-y-1.5">
+            {leaderboard.map((p, rank) => (
+              <div key={p.agent.id}
+                className={`flex items-center gap-2 text-xs p-1.5 rounded ${
+                  p.finished ? "bg-emerald-50" : "bg-white"
+                }`}>
+                <span className="font-mono w-5 text-center text-slate-500 font-bold">
+                  {rank + 1}
+                </span>
+                <div className="w-3 h-3 rounded-full" style={{ background: p.color }} />
+                <span className="flex-1 font-medium text-slate-800 truncate">
+                  {p.agent.name}
+                </span>
+                <span className="font-mono text-[10px] text-slate-500">
+                  {p.finished
+                    ? `${round1(p.finishTime)}s ✓`
+                    : `${STAGES[p.stageIdx].short} ${Math.round(p.progress * 100)}%`}
+                </span>
+              </div>
+            ))}
+          </div>
+          <div className="mt-3 pt-2 border-t border-slate-200 text-[10px] text-slate-500 leading-relaxed">
+            트랙 너비 = 스테이지 표준 시간 비율<br/>
+            점 위치 = 결과 데이터 기반 재생
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ===================== 메인 App ===================== */
+function App() {
+  const [cfg, setCfg] = useState({
+    nAgents: 100,
+    reps: 5,
+    cardioMean: 60,
+    strengthMean: 60,
+    agilityMean: 60,
+    gripMean: 60,
+    seedEnabled: false,
+    seed: 42,
+  });
+  const [agents, setAgents] = useState([]);
+  const [running, setRunning] = useState(false);
+  const [topN, setTopN] = useState(6);
+
+  const runSim = useCallback(() => {
+    setRunning(true);
+    setTimeout(() => {
+      const result = simulate(cfg);
+      setAgents(result);
+      setRunning(false);
+    }, 30);
+  }, [cfg]);
+
+  useEffect(() => { runSim(); /* eslint-disable-next-line */ }, []);
+
+  return (
+    <div className="min-h-screen">
+      <Header />
+      <main className="mx-auto max-w-7xl px-6 py-6 grid grid-cols-1 lg:grid-cols-3 gap-6">
+        <div className="lg:col-span-1 space-y-4">
+          <ConfigPanel cfg={cfg} setCfg={setCfg} onRun={runSim} running={running} />
+
+          <section className="bg-white rounded-xl border border-slate-200 p-5 text-xs text-slate-600 leading-relaxed">
+            <h3 className="text-sm font-semibold text-slate-700 mb-2">PST 5종목 안내</h3>
+            <ul className="space-y-1.5">
+              {STAGES.map(s => (
+                <li key={s.key} className="flex gap-2 items-start">
+                  <span className="inline-block w-2 h-2 rounded-full mt-1.5" style={{ background: s.color }}></span>
+                  <span><b className="text-slate-800">{s.icon} {s.name}</b> — 기준 {s.base}s · 주요능력: <code className="text-slate-500">{s.stat}</code></span>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </div>
+
+        <div className="lg:col-span-2 space-y-4">
+          {agents.length === 0 ? (
+            <div className="bg-white rounded-xl border border-slate-200 p-12 text-center text-slate-400">
+              시뮬레이션을 실행하면 결과가 표시됩니다.
+            </div>
+          ) : (
+            <>
+              <SummaryCards agents={agents} />
+              <RaceTrack agents={agents} topN={topN} setTopN={setTopN} />
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <StageBarChart agents={agents} />
+                <GradeDonut agents={agents} />
+              </div>
+              <FatigueLineChart agents={agents} topN={topN} />
+              <AgentTable agents={agents} />
+            </>
+          )}
+        </div>
+      </main>
+
+      <footer className="mx-auto max-w-7xl px-6 py-6 text-xs text-slate-400 border-t border-slate-200 mt-6">
+        Police Standard Test (PST) Agent-Based Simulator · 경찰공무원 임용령 시행규칙 [별표 5의3] 기준 ·
+        본 시뮬레이터는 교육·연구 목적의 가상 모델이며 실제 합격을 보장하지 않습니다.
+      </footer>
+    </div>
+  );
+}
+
+/* ===================== 부트스트랩 ===================== */
+try {
+  const root = document.getElementById("root");
+  root.innerHTML = "";
+  ReactDOM.createRoot(root).render(
+    <ErrorBoundary><App /></ErrorBoundary>
+  );
+  window.__APP_MOUNTED__ = true;
+} catch (e) {
+  document.getElementById("root").innerHTML =
+    `<div style="margin:24px;padding:20px;background:#fef2f2;border:1px solid #fecaca;
+       border-radius:12px;color:#991b1b;font-family:monospace;white-space:pre-wrap;font-size:13px">
+       <b>⚠ 앱 부트 실패</b>\n\n${String(e)}\n\n${e && e.stack ? e.stack : ""}</div>`;
+}
+</script>
+</body>
+</html>
